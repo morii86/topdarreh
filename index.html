@@ -1,0 +1,167 @@
+<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>توپ‌دره</title><style>
+*{box-sizing:border-box;user-select:none;touch-action:none}
+html,body{margin:0;height:100%;background:#06121f;color:#e8f4ff;font-family:Vazirmatn,Tahoma,sans-serif;overflow:hidden}
+#menu{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:linear-gradient(#06121f 45%,#2a78c8)}
+h1{margin:0;font-size:36px}
+button,select,input{font:inherit;background:#d5dde5;color:#102030;border:0;border-bottom:3px solid #7d8c9b;border-radius:5px;padding:8px 14px}
+.row{display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap}
+#game{display:none;height:100%;flex-direction:column}
+canvas{flex:1;min-height:0;width:100%}
+#bar{background:#26313c;padding:5px;direction:ltr}
+#bar button,#bar select{padding:7px 11px}
+.on #game{display:flex}.on #menu{display:none}
+</style></head><body>
+<div id="menu">
+<h1>توپ‌دره</h1>
+<input id="name" placeholder="اسمت" maxlength="12">
+<div class="row">
+<select id="size"><option value="1">۱ به ۱</option><option value="2">۲ به ۲</option><option value="3">۳ به ۳</option></select>
+<select id="map"><option value="0">دره</option><option value="1">دو قله</option><option value="2">غار دندانه‌دار</option><option value="3">ماه (جاذبه کم)</option></select>
+</div>
+<div class="row"><button id="solo">بازی با ربات</button><button id="host">ساخت اتاق</button></div>
+<div class="row"><input id="code" placeholder="کد اتاق" inputmode="numeric" maxlength="6"><button id="join">ورود به اتاق</button></div>
+<div id="info"></div><button id="start" hidden>شروع بازی</button>
+</div>
+<div id="game"><canvas id="c" width="1280" height="600"></canvas>
+<div id="bar" class="row">
+<button id="L">◀</button><button id="R">▶</button>
+<select id="wp"></select>
+<button id="am">زاویه −</button><button id="ap">زاویه +</button>
+<button id="pm">قدرت −</button><button id="pp">قدرت +</button>
+<button id="fire">🔥 شلیک</button><button id="quit">خروج</button>
+</div></div>
+<script src="peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),cv=$('c'),X=cv.getContext('2d'),W=1280,H=600,PRE='topdarreh-v1-';
+const WEAPONS=[ // name, radius, damage, ammo
+['معمولی',40,30,99],['خوشه‌ای',26,16,3],['کمانه',38,34,3],['حفار',75,12,2],
+['خاک‌ریز',60,0,2],['تله‌پورت',0,0,2],['سیاه‌چاله',65,45,1]];
+let peer,conns=[],hostConn,isHost=false,me=0,roster=[],S=null,queue=[],held=0,botAt=0;
+
+// seeded random: every phone builds the same world
+function rng(a){return()=>{a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t^=t+Math.imul(t^t>>>7,61|t);return((t^t>>>14)>>>0)/4294967296}}
+function terrain(m,r){const g=[],p=r()*6;for(let x=0;x<W;x++){const u=x/W,e=Math.pow(Math.abs(u-.5)*2,6)*-260;let y;
+ if(m==0)y=390+90*Math.sin(u*3.14)+25*Math.sin(u*17+p);
+ else if(m==1)y=470-200*Math.exp(-(((u-.33)*11)**2))-200*Math.exp(-(((u-.67)*11)**2))+12*Math.sin(u*30+p);
+ else if(m==2)y=420+65*Math.sin(u*22+p)+35*Math.abs((u*19+p)%2-1);
+ else y=440+40*Math.sin(u*9+p)+20*Math.sin(u*27);
+ g.push(Math.max(140,Math.min(560,y+e)))}return g}
+
+function newGame(c){const r=rng(c.seed);S={r,map:c.map,g:terrain(c.map,r),grav:c.map==3?.085:.16,turn:0,shots:[],fx:[],wind:0,over:'',fuel:120,a:60,p:55,wait:0};
+ const n=c.players.length;S.t=c.players.map((q,i)=>{const k=Math.floor(i/2),half=n/2,pos=90+k*(360/Math.max(1,half-1||1));
+  return{...q,team:i%2,x:Math.round(i%2?W-pos:pos),hp:100,ammo:WEAPONS.map(w=>w[3])}});
+ queue=[];document.body.className='on';startTurn()}
+function startTurn(){const t=S.t[S.turn];S.wind=Math.round(S.r()*40-20);S.fuel=120;S.a=t.team?120:60;S.p=55;botAt=performance.now()+1200;
+ $('wp').innerHTML=WEAPONS.map((w,i)=>t.ammo[i]?`<option value="${i}">${w[0]}${i?' ×'+t.ammo[i]:''}</option>`:'').join('')}
+const ty=t=>S.g[Math.max(0,Math.min(W-1,Math.round(t.x)))];
+const mine=()=>S&&!S.over&&!S.shots.length&&!S.wait&&S.turn==me&&!queue.length;
+
+function shell(x,y,a,p,w,o){const v=p*.16,q=a*Math.PI/180;return{x,y,vx:Math.cos(q)*v,vy:-Math.sin(q)*v,w,o,age:0,b:0}}
+function fire(m){const t=S.t[S.turn];t.x=m.x;if(!t.ammo[m.w])m.w=0;if(m.w)t.ammo[m.w]--;S.shots=[shell(t.x,ty(t)-10,m.a,m.p,m.w,S.turn)]}
+
+function step(s){s.age++;s.vx+=S.wind*.0015;s.vy+=S.grav;
+ if(s.w==1&&!s.child&&s.vy>=0){for(let k=-2;k<=2;k++)S.shots.push({...s,vx:s.vx+k*.8,child:1});return 1}
+ for(let i=0;i<4;i++){s.x+=s.vx/4;s.y+=s.vy/4;
+  if(s.x<0||s.x>=W||s.y>H+50)return 1;
+  const hit=S.t.some((t,n)=>t.hp>0&&(n!=s.o||s.age>15)&&Math.hypot(t.x-s.x,ty(t)-6-s.y)<14);
+  if(hit||s.y>=S.g[s.x|0]){
+   if(s.w==2&&s.b<2&&!hit){s.b++;s.y=S.g[s.x|0]-2;s.vy=-Math.abs(s.vy)*.7;s.vx*=.85;return 0}
+   boom(s);return 1}}
+ return 0}
+
+function boom(s){const[,r,dmg]=WEAPONS[s.w],cx=s.x,cy=s.y;
+ if(s.w==5){S.t[s.o].x=Math.round(Math.max(10,Math.min(W-10,cx)));return}
+ if(s.w==6)S.t.forEach(t=>{const d=cx-t.x;if(t.hp>0&&Math.abs(d)<200)t.x=Math.round(t.x+d*.7)});
+ for(let x=Math.max(0,cx-r|0);x<Math.min(W,cx+r);x++){const d=Math.sqrt(Math.max(0,r*r-(x-cx)**2));
+  if(s.w==4)S.g[x]=Math.max(120,S.g[x]-d*.8);
+  else S.g[x]=Math.min(590,S.g[x]+Math.max(0,cy+d-Math.max(S.g[x],cy-d)))}
+ S.t.forEach(t=>{const d=Math.hypot(t.x-cx,ty(t)-6-cy);if(t.hp>0&&dmg&&d<r+15){const h=Math.ceil(dmg*(1-d/(r+25)));t.hp=Math.max(0,t.hp-h);S.fx.push({x:t.x,y:ty(t)-30,s:'−'+h,l:60})}});
+ S.fx.push({x:cx,y:cy,r,l:25,c:s.w==6?'#b07cff':'#ffb347'})}
+
+function endTurn(){const alive=[0,1].map(k=>S.t.some(t=>t.team==k&&t.hp>0));
+ if(!alive[0]||!alive[1]){S.over=alive[0]?'تیم سبز برد!':alive[1]?'تیم قرمز برد!':'مساوی!';return}
+ do S.turn=(S.turn+1)%S.t.length;while(S.t[S.turn].hp<=0);startTurn()}
+
+function botShot(){const t=S.t[S.turn],foes=S.t.filter(f=>f.team!=t.team&&f.hp>0);let best={d:1e9,a:90,p:50};
+ for(let a=10;a<=170;a+=3)for(let p=20;p<=100;p+=3){const s=shell(t.x,ty(t)-10,a,p,0,S.turn);
+  for(let n=0;n<600;n++){s.vx+=S.wind*.0015;s.vy+=S.grav;s.x+=s.vx;s.y+=s.vy;
+   if(s.x<0||s.x>=W)break;
+   if(s.y>=S.g[s.x|0]){for(const f of foes){const d=Math.hypot(f.x-s.x,ty(f)-s.y);if(d<best.d)best={d,a,p}}break}}}
+ return{t:'act',i:S.turn,x:t.x,a:best.a+Math.random()*6-3,p:best.p+Math.random()*6-3,w:0}}
+
+// ---- network: host relays everything ----
+const cast=(m,skip)=>conns.forEach(c=>c!==skip&&c.open&&c.send(m));
+function send(m){if(isHost){cast(m);recv(m)}else if(hostConn){hostConn.send(m)}else recv(m)}
+function recv(m){
+ if(m.t=='lobby'){roster=m.names;$('info').textContent='بازیکن‌ها: '+roster.join('، ')}
+ else if(m.t=='start'){me=m.you??me;newGame(m)}
+ else if(m.t=='mv'){if(S&&m.i!=me&&m.i==S.turn&&!S.shots.length)S.t[m.i].x=m.x}
+ else if(m.t=='act'||m.t=='bot')queue.push(m)}
+function lobby(){const m={t:'lobby',names:[$('name').value||'میزبان',...conns.map(c=>c.pname)]};cast(m);recv(m)}
+function reset(){peer&&peer.destroy();peer=hostConn=S=null;conns=[];isHost=false;me=0;queue=[];document.body.className='';$('start').hidden=true;$('info').textContent=''}
+
+$('host').onclick=()=>{reset();const code=String(100000+Math.random()*900000|0);isHost=true;$('info').textContent='در حال ساخت اتاق…';
+ peer=new Peer(PRE+code);
+ peer.on('open',()=>{$('info').textContent='کد اتاق: '+code;$('start').hidden=false});
+ peer.on('error',()=>$('info').textContent='اتصال برقرار نشد. اینترنت را چک کن و دوباره بساز.');
+ peer.on('connection',c=>{
+  c.on('data',m=>{
+   if(m.t=='hi'){if(S||conns.length>=$('size').value*2-1)return c.close();c.pname=String(m.name).slice(0,12);conns.push(c);lobby();$('info').textContent+=' | کد: '+code;return}
+   if((m.t=='act'||m.t=='mv')&&S&&m.i==c.slot){cast(m,c);recv(m)}});
+  c.on('close',()=>{conns=conns.filter(x=>x!==c);if(S&&c.slot){send({t:'bot',i:c.slot})}else lobby()})})};
+$('join').onclick=()=>{reset();$('info').textContent='در حال اتصال…';peer=new Peer();
+ peer.on('error',()=>$('info').textContent='اتاق پیدا نشد. کد و اینترنت را چک کن.');
+ peer.on('open',()=>{hostConn=peer.connect(PRE+$('code').value.trim(),{reliable:true});
+  hostConn.on('open',()=>hostConn.send({t:'hi',name:$('name').value||'مهمان'}));
+  hostConn.on('data',recv);
+  hostConn.on('close',()=>{reset();$('info').textContent='ارتباط با میزبان قطع شد.'})})};
+function start(){const n=$('size').value*2,players=[];
+ for(let i=0;i<n;i++){const c=conns[i-1];if(c)c.slot=i;players.push({name:i==0?($('name').value||'تو'):c?c.pname:'ربات '+i,bot:i>0&&!c})}
+ const m={t:'start',seed:Math.random()*1e9|0,map:+$('map').value,players};
+ conns.forEach(c=>c.send({...m,you:c.slot}));me=0;newGame(m)}
+$('start').onclick=start;
+$('solo').onclick=()=>{reset();isHost=true;start()};
+$('quit').onclick=reset;
+
+// ---- controls ----
+function hold(id,fn){let h;const b=$(id),stop=()=>clearInterval(h);b.onpointerdown=()=>{stop();fn();h=setInterval(fn,90)};b.onpointerup=b.onpointerleave=b.onpointercancel=stop}
+hold('am',()=>S&&S.a--);hold('ap',()=>S&&S.a++);
+hold('pm',()=>S&&(S.p=Math.max(5,S.p-1)));hold('pp',()=>S&&(S.p=Math.min(100,S.p+1)));
+for(const[id,d]of[['L',-1],['R',1]]){const b=$(id);b.onpointerdown=()=>held=d;b.onpointerup=b.onpointerleave=b.onpointercancel=()=>held=0}
+$('fire').onclick=()=>{if(!mine())return;S.wait=1;const m={t:'act',i:me,x:S.t[me].x,a:S.a,p:S.p,w:+$('wp').value};send(m)};
+function aim(e){if(!mine())return;const b=cv.getBoundingClientRect(),k=Math.min(b.width/W,b.height/H),x=(e.clientX-b.left-(b.width-W*k)/2)/k,y=(e.clientY-b.top-(b.height-H*k)/2)/k,t=S.t[me],dx=x-t.x,dy=ty(t)-10-y;
+ S.a=Math.round(Math.atan2(dy,dx)*180/Math.PI);S.p=Math.round(Math.max(5,Math.min(100,Math.hypot(dx,dy)/3)))}
+cv.onpointerdown=cv.onpointermove=e=>{if(e.buttons)aim(e)};
+cv.style.objectFit='contain';
+
+// ---- loop (fixed 60Hz) ----
+function update(){if(!S)return;S.fx=S.fx.filter(f=>--f.l>0);if(S.over)return;
+ if(S.shots.length){for(const s of[...S.shots])if(step(s))S.shots.splice(S.shots.indexOf(s),1);if(!S.shots.length)S.wait=40;return}
+ if(S.wait>1){S.wait--;return}
+ if(S.wait&&S.fired){S.wait=0;S.fired=0;endTurn();return}
+ while(queue.length){const m=queue.shift();if(m.t=='bot'){S.t[m.i].bot=true;continue}
+  if(m.i==S.turn){fire(m);S.fired=1;S.wait=0;return}}
+ const t=S.t[S.turn];
+ if(isHost&&t.bot&&performance.now()>botAt){botAt=Infinity;send(botShot())}
+ if(held&&mine()&&S.fuel>0){const nx=t.x+held*1.2;if(nx>8&&nx<W-8&&ty(t)-S.g[Math.round(nx)]<5){t.x=nx;S.fuel--;if(S.fuel%4<1)send({t:'mv',i:me,x:t.x})}}}
+
+function draw(){if(!S)return;const g=X.createLinearGradient(0,0,0,H);g.addColorStop(0,'#5aa9ee');g.addColorStop(1,'#1d5fa8');
+ X.fillStyle='#071523';X.fillRect(0,0,W,H);X.fillStyle=g;X.beginPath();X.moveTo(0,H);S.g.forEach((y,x)=>X.lineTo(x,y));X.lineTo(W,H);X.fill();
+ X.textAlign='center';X.direction='rtl';
+ S.t.forEach((t,i)=>{if(t.hp<=0)return;const y=ty(t),c=t.team?'#ff4d4d':'#4ddd5a',a=(i==S.turn?S.a:t.team?135:45)*Math.PI/180;
+  X.strokeStyle=X.fillStyle=c;X.lineWidth=4;X.beginPath();X.moveTo(t.x,y-9);X.lineTo(t.x+Math.cos(a)*20,y-9-Math.sin(a)*20);X.stroke();
+  X.fillRect(t.x-12,y-9,24,9);X.fillRect(t.x-6,y-14,12,6);X.font='15px Tahoma';X.fillStyle='#dce8f5';X.fillText(t.name+' '+t.hp,t.x,y-34);
+  if(i==S.turn){X.fillStyle='#ff3b3b';X.fillText('▼',t.x,y-52)}});
+ if(mine()){const t=S.t[me],s=shell(t.x,ty(t)-10,S.a,S.p,0,me);X.fillStyle='#fff8';
+  X.strokeStyle='#fff2';X.lineWidth=1;X.beginPath();X.arc(s.x,s.y,100,0,7);X.stroke();
+  for(let n=1;n<=30;n++){s.vx+=S.wind*.0015;s.vy+=S.grav;s.x+=s.vx;s.y+=s.vy;if(n%3==0)X.fillRect(s.x-2,s.y-2,4,4)}}
+ for(const s of S.shots){X.fillStyle=s.w==6?'#b07cff':'#fff';X.beginPath();X.arc(s.x,s.y,4,0,7);X.fill()}
+ for(const f of S.fx){if(f.s){X.fillStyle='#fff';X.font='bold 20px Tahoma';X.fillText(f.s,f.x,f.y+f.l/3)}else{X.globalAlpha=f.l/25;X.fillStyle=f.c;X.beginPath();X.arc(f.x,f.y,f.r*(1.3-f.l/80),0,7);X.fill();X.globalAlpha=1}}
+ X.fillStyle='#fff';X.font='20px Tahoma';
+ X.fillText(S.over||'نوبت '+S.t[S.turn].name,W/2,32);
+ X.font='15px Tahoma';X.fillText(`باد: ${S.wind>0?'→':'←'} ${Math.abs(S.wind)} | زاویه ${Math.round(S.a)} | قدرت ${Math.round(S.p)} | سوخت ${S.fuel|0}`,W/2,56)}
+let last=performance.now(),acc=0;
+(function loop(now){acc+=Math.min(250,now-last||0);last=now;while(acc>=16.66){update();acc-=16.66}draw();requestAnimationFrame(loop)})(last);
+</script></body></html>
