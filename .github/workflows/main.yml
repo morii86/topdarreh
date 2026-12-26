@@ -16,7 +16,7 @@ jobs:
       - run: npm install
       - run: cp node_modules/peerjs/dist/peerjs.min.js www/
       - run: npx cap add android
-      - run: sed -i 's/<activity/<activity android:screenOrientation="sensorLandscape"/' android/app/src/main/AndroidManifest.xml
+      - run: node icon.js
       - run: cd android && chmod +x gradlew && ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
         with:
